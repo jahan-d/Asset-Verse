@@ -11,12 +11,21 @@ const port = process.env.PORT || 5000;
 
 // Middleware
 app.use(express.json());
+const extraOrigins = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+const corsOrigins = [
+    "http://localhost:5173",
+    "https://assetverse-16573.web.app",
+    "https://assetverse-16573.firebaseapp.com",
+    ...(process.env.CLIENT_URL ? [process.env.CLIENT_URL.trim()] : []),
+    ...extraOrigins
+];
+
 const corsOptions = {
-    origin: [
-        "http://localhost:5173",
-        "https://assetverse-16573.web.app",
-        "https://assetverse-16573.firebaseapp.com"
-    ],
+    origin: [...new Set(corsOrigins)],
     credentials: true,
     optionSuccessStatus: 200,
 };
@@ -222,7 +231,11 @@ app.post("/jwt", verifyFirebaseToken, requireDB, asyncHandler(async (req, res) =
     const email = req.firebaseUser.email;
     const user = await usersCollection.findOne({ email });
     const token = jwt.sign(
-        { email: email, role: user?.role || "employee" },
+        {
+            email: email,
+            role: user?.role || "employee",
+            name: user?.name || req.firebaseUser.name || "Employee"
+        },
         process.env.JWT_SECRET,
         { expiresIn: "7d" }
     );
@@ -268,6 +281,7 @@ app.post("/api/assets", verifyJWT, requireDB, requireRole("hr"), asyncHandler(as
     const asset = {
         ...req.body,
         productQuantity: quantity,
+        companyName: req.body.companyName || req.dbUser?.companyName || "",
         hrEmail: req.decoded.email,
         dateAdded: new Date(),
         availableQuantity: quantity
@@ -281,6 +295,7 @@ app.get("/api/assets", verifyJWT, requireDB, asyncHandler(async (req, res) => {
     let query = role === "hr" ? { hrEmail: email } : {};
     if (req.query.hrEmail) query.hrEmail = req.query.hrEmail;
     if (req.query.search) query.productName = { $regex: req.query.search, $options: "i" };
+    if (req.query.available === "true") query.availableQuantity = { $gt: 0 };
     const result = await assetsCollection.find(query).toArray();
     res.send(result);
 }));
@@ -289,10 +304,11 @@ app.get("/api/assets", verifyJWT, requireDB, asyncHandler(async (req, res) => {
 app.post("/api/requests", verifyJWT, requireDB, asyncHandler(async (req, res) => {
     const { assetId, note, assetName, assetType, assetImage, companyName, hrEmail } = req.body;
     const { email, name } = req.decoded;
+    const requester = await usersCollection.findOne({ email }, { projection: { name: 1 } });
     const newRequest = {
         assetId: parseObjectId(assetId, "assetId"),
         assetName, assetType, assetImage, companyName, hrEmail,
-        requesterName: name || "Employee",
+        requesterName: requester?.name || name || "Employee",
         requesterEmail: email,
         requestDate: new Date(),
         requestStatus: "pending",

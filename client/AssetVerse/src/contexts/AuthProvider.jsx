@@ -1,4 +1,4 @@
-import { createContext, useEffect, useState, useContext } from "react";
+import { createContext, useEffect, useState, useContext, useRef, useCallback } from "react";
 import {
     createUserWithEmailAndPassword,
     getAuth,
@@ -21,20 +21,48 @@ export const useAuth = () => {
 const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [profileLoading, setProfileLoading] = useState(false);
+    const [authError, setAuthError] = useState(null);
     const [dbUser, setDbUser] = useState(null); // The MongoDB user profile
+    const isRegisteringRef = useRef(false);
 
     // API URL from env (ensure Vite exposes it)
-    // We'll hardcode localhost for dev if env missing, but plan is env.
     const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+
+    const syncUserSession = useCallback(async (firebaseUser) => {
+        setProfileLoading(true);
+        setAuthError(null);
+        try {
+            const idToken = await firebaseUser.getIdToken();
+            const tokenRes = await axios.post(`${API_URL}/jwt`, { token: idToken });
+            localStorage.setItem("access-token", tokenRes.data.token);
+
+            const profileRes = await axios.get(`${API_URL}/api/users/profile`, {
+                headers: { Authorization: `Bearer ${tokenRes.data.token}` }
+            });
+            setDbUser(profileRes.data || null);
+            if (!profileRes.data) {
+                setAuthError("User profile not found in database.");
+            }
+        } catch (err) {
+            console.error("Auth Sync Failed", err);
+            localStorage.removeItem("access-token");
+            setDbUser(null);
+            setAuthError(err.response?.data?.message || "Failed to sync user profile with server.");
+        } finally {
+            setProfileLoading(false);
+        }
+    }, [API_URL]);
 
     const createUser = async (email, password, name, photoURL, extraData) => {
         setLoading(true);
-        // 1. Firebase Create
-        const result = await createUserWithEmailAndPassword(auth, email, password);
-
-        // 2. MongoDB Create (Critical Phase)
-        // We do this BEFORE the observer might fully settle/redirect to ensure data exists.
+        setAuthError(null);
+        isRegisteringRef.current = true;
         try {
+            // 1. Firebase Create
+            const result = await createUserWithEmailAndPassword(auth, email, password);
+
+            // 2. MongoDB Create BEFORE syncing JWT & profile
             await axios.post(`${API_URL}/users`, {
                 email,
                 name: name || "User",
@@ -49,71 +77,88 @@ const AuthProvider = ({ children }) => {
                 photoURL: photoURL
             });
 
+            // 4. Sync JWT and MongoDB profile now that the DB record exists
+            await syncUserSession(result.user);
+            setUser(result.user);
+
+            return result;
         } catch (err) {
-            console.error("Backend User Creation Failed:", err);
-            // Clean up firebase user? Or just let user try again / Login repair?
+            console.error("Registration Failed:", err);
+            setAuthError(err.response?.data?.message || err.message || "Registration failed.");
+            throw err;
+        } finally {
+            isRegisteringRef.current = false;
+            setLoading(false);
         }
-
-        return result;
     };
 
-    const loginUser = (email, password) => {
+    const loginUser = async (email, password) => {
         setLoading(true);
-        return signInWithEmailAndPassword(auth, email, password);
+        setAuthError(null);
+        try {
+            return await signInWithEmailAndPassword(auth, email, password);
+        } catch (err) {
+            setLoading(false);
+            throw err;
+        }
     };
 
-    const logoutUser = () => {
+    const logoutUser = useCallback(async () => {
         setLoading(true);
-        return signOut(auth);
-    };
+        setAuthError(null);
+        try {
+            localStorage.removeItem("access-token");
+            setDbUser(null);
+            return await signOut(auth);
+        } finally {
+            setLoading(false);
+        }
+    }, []);
 
-    const refreshProfile = async () => {
+    const refreshProfile = useCallback(async () => {
         if (!user) return;
+        setProfileLoading(true);
+        setAuthError(null);
         try {
             const token = localStorage.getItem("access-token");
             const profileRes = await axios.get(`${API_URL}/api/users/profile`, {
                 headers: { Authorization: `Bearer ${token}` }
             });
-            setDbUser(profileRes.data);
+            setDbUser(profileRes.data || null);
         } catch (err) {
             console.error("Profile Refresh Failed", err);
+            setAuthError(err.response?.data?.message || "Profile refresh failed.");
+        } finally {
+            setProfileLoading(false);
         }
-    };
+    }, [API_URL, user]);
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
             setUser(currentUser);
 
             if (currentUser) {
-                // Get JWT
-                try {
-                    const tokenRes = await axios.post(`${API_URL}/jwt`, { token: await currentUser.getIdToken() });
-                    localStorage.setItem("access-token", tokenRes.data.token);
-
-                    // Sync MongoDB Profile
-                    const profileRes = await axios.get(`${API_URL}/api/users/profile`, {
-                        headers: { Authorization: `Bearer ${tokenRes.data.token}` }
-                    });
-                    setDbUser(profileRes.data);
-                } catch (err) {
-                    console.error("Auth Sync Failed", err);
-                    // If 404, maybe retry or logout?
+                if (!isRegisteringRef.current) {
+                    await syncUserSession(currentUser);
                 }
             } else {
                 localStorage.removeItem("access-token");
                 setDbUser(null);
+                setAuthError(null);
             }
 
             setLoading(false);
         });
 
         return () => unsubscribe();
-    }, [API_URL]);
+    }, [syncUserSession]);
 
     const authInfo = {
         user,
         dbUser, // Expose the DB profile (role, affiliation)
         loading,
+        profileLoading,
+        authError,
         createUser,
         loginUser,
         logoutUser,

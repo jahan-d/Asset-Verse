@@ -95,7 +95,7 @@ const Home = () => {
     const axiosPublic = useAxiosPublic();
     const { user, dbUser } = useAuth();
 
-    const { data: packages = [], isLoading } = useQuery({
+    const { data: packages = [], isLoading, isError, refetch } = useQuery({
         queryKey: ['packages'],
         queryFn: async () => {
             const res = await axiosPublic.get('/api/packages');
@@ -207,6 +207,11 @@ const Home = () => {
                 <h2 className="text-3xl font-bold text-center mb-10">Our Packages</h2>
                 {isLoading ? (
                     <div className="text-center"><span className="loading loading-spinner loading-lg text-primary"></span></div>
+                ) : isError ? (
+                    <div className="text-center py-8 bg-base-200 rounded-2xl">
+                        <p className="text-error font-semibold mb-4">Unable to load packages right now.</p>
+                        <button onClick={() => refetch()} className="btn btn-sm btn-primary text-white">Retry</button>
+                    </div>
                 ) : (
                     <div className="grid md:grid-cols-3 gap-8">
                         {(Array.isArray(packages) ? packages : []).map((pkg) => (

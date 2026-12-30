@@ -12,28 +12,39 @@ const useAxiosSecure = () => {
     const { logoutUser } = useAuth();
 
     useEffect(() => {
-        axiosSecure.interceptors.request.use(function (config) {
-            const token = localStorage.getItem('access-token');
-            if (token) {
-                config.headers.authorization = `Bearer ${token}`
+        const requestInterceptor = axiosSecure.interceptors.request.use(
+            function (config) {
+                const token = localStorage.getItem('access-token');
+                if (token) {
+                    config.headers.authorization = `Bearer ${token}`;
+                }
+                return config;
+            },
+            function (error) {
+                return Promise.reject(error);
             }
-            return config;
-        }, function (error) {
-            return Promise.reject(error);
-        });
+        );
 
         // Intercept 401 and 403 status
-        axiosSecure.interceptors.response.use(function (response) {
-            return response;
-        }, async (error) => {
-            const status = error.response ? error.response.status : null;
-            if (status === 401 || status === 403) {
-                await logoutUser();
-                navigate('/login');
+        const responseInterceptor = axiosSecure.interceptors.response.use(
+            function (response) {
+                return response;
+            },
+            async (error) => {
+                const status = error.response ? error.response.status : null;
+                if (status === 401 || status === 403) {
+                    await logoutUser();
+                    navigate('/login');
+                }
+                return Promise.reject(error);
             }
-            return Promise.reject(error);
-        })
-    }, [navigate, logoutUser])
+        );
+
+        return () => {
+            axiosSecure.interceptors.request.eject(requestInterceptor);
+            axiosSecure.interceptors.response.eject(responseInterceptor);
+        };
+    }, [navigate, logoutUser]);
 
     return axiosSecure;
 };
