@@ -62,7 +62,9 @@ const MyEmployeeList = () => {
                                         </div>
                                     </td>
                                     <td>Employee</td>
-                                    <td>{/* Todo: Count pending? For now N/A */} - </td>
+                                    <td>
+                                        <div className="badge badge-warning badge-outline">{emp.pendingAssetCount || 0}</div>
+                                    </td>
                                     <td>
                                         <div className="badge badge-lg">{emp.assetCount || 0}</div>
                                     </td>

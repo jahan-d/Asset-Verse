@@ -47,9 +47,9 @@
 ## 🛠️ Tech Stack
 
 ### Frontend (Client)
-- **Framework**: React.js 19
-- **Build Tool**: Vite
-- **Styling**: Tailwind CSS 4, DaisyUI
+- **Framework**: React.js 18
+- **Build Tool**: Vite 5
+- **Styling**: Tailwind CSS 3, DaisyUI
 - **Animations**: Framer Motion
 - **State Management**: TanStack Query
 - **Authentication**: Firebase Auth
@@ -57,10 +57,10 @@
 ### Backend (Server)
 - **Runtime**: Node.js
 - **Framework**: Express.js
-- **Database**: MongoDB (Mongoose)
+- **Database**: MongoDB (Native Node.js Driver)
 - **Authentication**: JWT & Firebase Admin SDK
 - **Payments**: Stripe API
-- **Reporting**: PDF Generation
+- **Reporting**: Printable Asset Reports (`window.print()`)
 
 ---
 

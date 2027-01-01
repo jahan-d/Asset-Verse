@@ -309,6 +309,73 @@ app.get("/api/assets", verifyJWT, requireDB, asyncHandler(async (req, res) => {
     res.send(result);
 }));
 
+app.patch("/api/assets/:id", verifyJWT, requireDB, requireRole("hr"), asyncHandler(async (req, res) => {
+    const assetId = parseObjectId(req.params.id, "asset ID");
+    const existing = await assetsCollection.findOne({ _id: assetId });
+    if (!existing) return res.status(404).send({ message: "Asset not found" });
+    if (existing.hrEmail !== req.decoded.email) {
+        return res.status(403).send({ message: "Forbidden: You cannot edit another HR's asset." });
+    }
+
+    const updateFields = {};
+    if (typeof req.body.productName === "string" && req.body.productName.trim()) {
+        updateFields.productName = req.body.productName.trim();
+    }
+    if (typeof req.body.productImage === "string" && req.body.productImage.trim()) {
+        updateFields.productImage = req.body.productImage.trim();
+    }
+    if (["Returnable", "Non-returnable"].includes(req.body.productType)) {
+        updateFields.productType = req.body.productType;
+    }
+    if (req.body.productQuantity !== undefined) {
+        const newQty = parseInt(req.body.productQuantity, 10);
+        if (Number.isNaN(newQty) || newQty < 0) {
+            return res.status(400).send({ message: "Valid productQuantity is required" });
+        }
+        const assignedCount = (existing.productQuantity || 0) - (existing.availableQuantity || 0);
+        if (newQty < assignedCount) {
+            return res.status(400).send({
+                message: `Quantity cannot be less than assigned units (${assignedCount}).`
+            });
+        }
+        updateFields.productQuantity = newQty;
+        updateFields.availableQuantity = newQty - assignedCount;
+    }
+
+    if (Object.keys(updateFields).length === 0) {
+        return res.status(400).send({ message: "No valid fields to update." });
+    }
+
+    const result = await assetsCollection.updateOne(
+        { _id: assetId, hrEmail: req.decoded.email },
+        { $set: updateFields }
+    );
+    res.send(result);
+}));
+
+app.delete("/api/assets/:id", verifyJWT, requireDB, requireRole("hr"), asyncHandler(async (req, res) => {
+    const assetId = parseObjectId(req.params.id, "asset ID");
+    const existing = await assetsCollection.findOne({ _id: assetId });
+    if (!existing) return res.status(404).send({ message: "Asset not found" });
+    if (existing.hrEmail !== req.decoded.email) {
+        return res.status(403).send({ message: "Forbidden: You cannot delete another HR's asset." });
+    }
+
+    const activeAssignments = await requestsCollection.countDocuments({
+        assetId,
+        requestStatus: "approved"
+    });
+    if (activeAssignments > 0) {
+        return res.status(400).send({
+            message: "Cannot delete asset while it is assigned to employees."
+        });
+    }
+
+    await requestsCollection.deleteMany({ assetId, requestStatus: "pending" });
+    const result = await assetsCollection.deleteOne({ _id: assetId, hrEmail: req.decoded.email });
+    res.send(result);
+}));
+
 // Requests
 app.post("/api/requests", verifyJWT, requireDB, asyncHandler(async (req, res) => {
     const { assetId, note } = req.body;
@@ -500,8 +567,13 @@ app.get("/api/hr/employees", verifyJWT, requireDB, requireRole("hr"), asyncHandl
             hrEmail: req.decoded.email,
             requestStatus: "approved"
         });
+        const pendingAssetCount = await requestsCollection.countDocuments({
+            requesterEmail: emp.email,
+            hrEmail: req.decoded.email,
+            requestStatus: "pending"
+        });
         const affiliation = affiliations.find((a) => a.employeeEmail === emp.email);
-        return { ...emp, assetCount, affiliationId: affiliation?._id || null };
+        return { ...emp, assetCount, pendingAssetCount, affiliationId: affiliation?._id || null };
     }));
     res.send(result);
 }));
