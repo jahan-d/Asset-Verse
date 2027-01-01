@@ -179,14 +179,16 @@ const verifyJWT = (req, res, next) => {
     });
 };
 
-// Verify Firebase ID Token
+// Verify Firebase ID Token (supports Authorization: Bearer <token> or req.body.token)
 const verifyFirebaseToken = async (req, res, next) => {
     if (!firebaseAdminReady) {
         console.error("Firebase Admin not ready:", firebaseInitError);
         return res.status(503).send({ message: "Auth service unavailable: Firebase Admin not initialized." });
     }
 
-    const { token } = req.body;
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : null;
+    const token = bearerToken || req.body?.token;
     if (!token) return res.status(401).send({ message: "Unauthorized: No token provided" });
 
     try {
@@ -242,19 +244,26 @@ app.post("/jwt", verifyFirebaseToken, requireDB, asyncHandler(async (req, res) =
     res.send({ token });
 }));
 
-app.post("/users", requireDB, asyncHandler(async (req, res) => {
+app.post("/users", verifyFirebaseToken, requireDB, asyncHandler(async (req, res) => {
+    const firebaseEmail = req.firebaseUser.email;
     const { email, name, role, companyName, companyLogo, dateOfBirth, photoURL } = req.body;
-    if (!email) return res.status(400).send({ message: "Email is required" });
+    if (!firebaseEmail) return res.status(400).send({ message: "Verified email is required" });
+    if (email && email.toLowerCase() !== firebaseEmail.toLowerCase()) {
+        return res.status(403).send({ message: "Email does not match authenticated user" });
+    }
 
-    const exists = await usersCollection.findOne({ email });
+    const exists = await usersCollection.findOne({ email: firebaseEmail });
     if (exists) return res.status(200).send(exists);
 
+    const safeRole = role === "hr" ? "hr" : "employee";
     const user = {
-        name, email, role: role || "employee",
+        name: name || req.firebaseUser.name || "User",
+        email: firebaseEmail,
+        role: safeRole,
         dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
         profileImage: photoURL || "",
         createdAt: new Date(),
-        ...(role === "hr" && {
+        ...(safeRole === "hr" && {
             companyName: companyName || "",
             companyLogo: companyLogo || "",
             packageLimit: 5,
@@ -302,17 +311,38 @@ app.get("/api/assets", verifyJWT, requireDB, asyncHandler(async (req, res) => {
 
 // Requests
 app.post("/api/requests", verifyJWT, requireDB, asyncHandler(async (req, res) => {
-    const { assetId, note, assetName, assetType, assetImage, companyName, hrEmail } = req.body;
+    const { assetId, note } = req.body;
     const { email, name } = req.decoded;
+    const parsedAssetId = parseObjectId(assetId, "assetId");
+
+    const asset = await assetsCollection.findOne({ _id: parsedAssetId });
+    if (!asset) return res.status(404).send({ message: "Asset not found" });
+    if ((asset.availableQuantity || 0) <= 0) {
+        return res.status(400).send({ message: "Asset is currently out of stock." });
+    }
+
+    const existingPending = await requestsCollection.findOne({
+        assetId: parsedAssetId,
+        requesterEmail: email,
+        requestStatus: "pending"
+    });
+    if (existingPending) {
+        return res.status(409).send({ message: "You already have a pending request for this asset." });
+    }
+
     const requester = await usersCollection.findOne({ email }, { projection: { name: 1 } });
     const newRequest = {
-        assetId: parseObjectId(assetId, "assetId"),
-        assetName, assetType, assetImage, companyName, hrEmail,
+        assetId: parsedAssetId,
+        assetName: asset.productName || req.body.assetName || "",
+        assetType: asset.productType || req.body.assetType || "",
+        assetImage: asset.productImage || req.body.assetImage || "",
+        companyName: asset.companyName || req.body.companyName || "",
+        hrEmail: asset.hrEmail,
         requesterName: requester?.name || name || "Employee",
         requesterEmail: email,
         requestDate: new Date(),
         requestStatus: "pending",
-        note
+        note: typeof note === "string" ? note.trim() : ""
     };
     const result = await requestsCollection.insertOne(newRequest);
     res.send(result);
@@ -341,8 +371,18 @@ app.get("/api/requests", verifyJWT, requireDB, requireRole("hr"), asyncHandler(a
 app.patch("/api/requests/:id", verifyJWT, requireDB, requireRole("hr"), asyncHandler(async (req, res) => {
     const query = { _id: parseObjectId(req.params.id, "request ID") };
     const { status } = req.body;
+    if (!["approved", "rejected"].includes(status)) {
+        return res.status(400).send({ message: "Invalid status. Must be 'approved' or 'rejected'." });
+    }
+
     const request = await requestsCollection.findOne(query);
     if (!request) return res.status(404).send({ message: "Request not found" });
+    if (request.hrEmail !== req.decoded.email) {
+        return res.status(403).send({ message: "Forbidden: You cannot modify another HR's request." });
+    }
+    if (request.requestStatus !== "pending") {
+        return res.status(400).send({ message: `Request is already ${request.requestStatus}.` });
+    }
 
     if (status === "approved") {
         const hrUser = req.dbUser || await usersCollection.findOne({ email: req.decoded.email });
@@ -354,14 +394,33 @@ app.patch("/api/requests/:id", verifyJWT, requireDB, requireRole("hr"), asyncHan
         if (!isAffiliated && affiliationsCount >= hrUser.packageLimit) {
             return res.status(400).send({ message: "Package Limit Reached." });
         }
+
+        const stockResult = await assetsCollection.updateOne(
+            { _id: request.assetId, availableQuantity: { $gt: 0 } },
+            { $inc: { availableQuantity: -1 } }
+        );
+        if (stockResult.modifiedCount === 0) {
+            return res.status(400).send({ message: "Asset is out of stock." });
+        }
     }
 
-    const result = await requestsCollection.updateOne(query, {
-        $set: { requestStatus: status, approvalDate: new Date() }
-    });
+    const updateFields = status === "approved"
+        ? { requestStatus: status, approvalDate: new Date() }
+        : { requestStatus: status };
 
-    if (status === "approved" && result.modifiedCount > 0) {
-        await assetsCollection.updateOne({ _id: request.assetId }, { $inc: { availableQuantity: -1 } });
+    const result = await requestsCollection.updateOne(
+        { ...query, hrEmail: req.decoded.email, requestStatus: "pending" },
+        { $set: updateFields }
+    );
+
+    if (result.modifiedCount === 0) {
+        if (status === "approved") {
+            await assetsCollection.updateOne({ _id: request.assetId }, { $inc: { availableQuantity: 1 } });
+        }
+        return res.status(409).send({ message: "Request has already been processed." });
+    }
+
+    if (status === "approved") {
         const affiliation = await employeeAffiliationsCollection.findOne({
             employeeEmail: request.requesterEmail,
             hrEmail: request.hrEmail
@@ -387,13 +446,32 @@ app.patch("/api/requests/:id", verifyJWT, requireDB, requireRole("hr"), asyncHan
 
 app.patch("/api/return-asset/:id", verifyJWT, requireDB, asyncHandler(async (req, res) => {
     const query = { _id: parseObjectId(req.params.id, "request ID") };
-    const result = await requestsCollection.updateOne(query, { $set: { requestStatus: "returned" } });
-    if (result.modifiedCount > 0) {
-        const request = await requestsCollection.findOne(query);
-        if (request) {
-            await assetsCollection.updateOne({ _id: request.assetId }, { $inc: { availableQuantity: 1 } });
-        }
+    const existing = await requestsCollection.findOne(query);
+    if (!existing) return res.status(404).send({ message: "Request not found" });
+
+    const isOwner = existing.requesterEmail === req.decoded.email || existing.hrEmail === req.decoded.email;
+    if (!isOwner) {
+        return res.status(403).send({ message: "Forbidden: You cannot return this asset." });
     }
+    if (existing.assetType !== "Returnable") {
+        return res.status(400).send({ message: "This asset is non-returnable." });
+    }
+    if (existing.requestStatus !== "approved") {
+        return res.status(400).send({ message: `Asset cannot be returned (current status: ${existing.requestStatus}).` });
+    }
+
+    const result = await requestsCollection.updateOne(
+        {
+            ...query,
+            requestStatus: "approved",
+            $or: [{ requesterEmail: req.decoded.email }, { hrEmail: req.decoded.email }]
+        },
+        { $set: { requestStatus: "returned", returnDate: new Date() } }
+    );
+    if (result.modifiedCount === 0) {
+        return res.status(409).send({ message: "Asset has already been returned." });
+    }
+    await assetsCollection.updateOne({ _id: existing.assetId }, { $inc: { availableQuantity: 1 } });
     res.send(result);
 }));
 
@@ -496,7 +574,7 @@ app.post("/create-checkout-session", verifyJWT, requireDB, requireRole("hr"), as
     res.send({ url: session.url });
 }));
 
-app.post("/api/payments/verify", verifyJWT, requireDB, asyncHandler(async (req, res) => {
+app.post("/api/payments/verify", verifyJWT, requireDB, requireRole("hr"), asyncHandler(async (req, res) => {
     if (!stripe) return res.status(503).send({ message: "Stripe is not configured." });
 
     const { session_id } = req.body;
@@ -504,41 +582,60 @@ app.post("/api/payments/verify", verifyJWT, requireDB, asyncHandler(async (req, 
 
     const session = await stripe.checkout.sessions.retrieve(session_id);
 
-    if (session.payment_status === "paid") {
-        const { packageId, userEmail } = session.metadata;
-        const targetPackage = await packagesCollection.findOne({ _id: parseObjectId(packageId, "packageId") });
+    if (session.payment_status !== "paid") {
+        return res.status(400).send({ message: "Payment not completed" });
+    }
 
-        if (!targetPackage) return res.status(404).send({ message: "Package not found" });
+    const { packageId, userEmail } = session.metadata || {};
+    if (!userEmail || userEmail !== req.decoded.email) {
+        return res.status(403).send({ message: "Forbidden: Payment session does not belong to you." });
+    }
 
-        // Update User Subscription and Limit
-        await usersCollection.updateOne(
-            { email: userEmail },
-            {
-                $set: {
-                    packageLimit: targetPackage.employeeLimit,
-                    subscription: targetPackage.name.toLowerCase()
-                }
+    const parsedPackageId = parseObjectId(packageId, "packageId");
+    const targetPackage = await packagesCollection.findOne({ _id: parsedPackageId });
+    if (!targetPackage) return res.status(404).send({ message: "Package not found" });
+
+    // Idempotency guard: prevent duplicate payment logs & repeated upgrades
+    const paymentResult = await paymentsCollection.updateOne(
+        { stripeSessionId: session_id },
+        {
+            $setOnInsert: {
+                userEmail,
+                packageId: parsedPackageId,
+                packageName: targetPackage.name,
+                amount: targetPackage.price,
+                stripeSessionId: session_id,
+                date: new Date()
             }
-        );
+        },
+        { upsert: true }
+    );
 
-        // Log Payment
-        await paymentsCollection.insertOne({
-            userEmail,
-            packageId: parseObjectId(packageId, "packageId"),
-            packageName: targetPackage.name,
-            amount: targetPackage.price,
-            stripeSessionId: session_id,
-            date: new Date()
-        });
-
-        res.send({
+    if (paymentResult.upsertedCount === 0) {
+        return res.send({
             success: true,
-            message: "Payment verified and account upgraded",
+            alreadyVerified: true,
+            message: "Payment already verified",
             package: targetPackage
         });
-    } else {
-        res.status(400).send({ message: "Payment not completed" });
     }
+
+    // Update User Subscription and Limit
+    await usersCollection.updateOne(
+        { email: userEmail },
+        {
+            $set: {
+                packageLimit: targetPackage.employeeLimit,
+                subscription: targetPackage.name.toLowerCase()
+            }
+        }
+    );
+
+    res.send({
+        success: true,
+        message: "Payment verified and account upgraded",
+        package: targetPackage
+    });
 }));
 
 // 404 Handler

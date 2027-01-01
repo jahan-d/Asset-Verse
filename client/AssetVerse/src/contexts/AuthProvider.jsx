@@ -61,15 +61,22 @@ const AuthProvider = ({ children }) => {
         try {
             // 1. Firebase Create
             const result = await createUserWithEmailAndPassword(auth, email, password);
+            const idToken = await result.user.getIdToken();
 
-            // 2. MongoDB Create BEFORE syncing JWT & profile
-            await axios.post(`${API_URL}/users`, {
-                email,
-                name: name || "User",
-                photoURL: photoURL || "",
-                role: extraData?.role || "employee",
-                ...extraData
-            });
+            // 2. MongoDB Create BEFORE syncing JWT & profile (authenticated with Firebase token)
+            await axios.post(
+                `${API_URL}/users`,
+                {
+                    name: name || "User",
+                    photoURL: photoURL || "",
+                    role: extraData?.role || "employee",
+                    ...extraData,
+                    email: result.user.email
+                },
+                {
+                    headers: { Authorization: `Bearer ${idToken}` }
+                }
+            );
 
             // 3. Update Firebase Profile
             await updateProfile(result.user, {
