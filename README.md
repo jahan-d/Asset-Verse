@@ -1,153 +1,207 @@
-# AssetVerse
-
 <div align="center">
 
-![AssetVerse HR Platform](https://assetverse-16573.web.app/logo.png)
+<img src="https://assetverse-16573.web.app/logo.png" alt="AssetVerse Logo" width="96" />
 
-**A modern, full-stack employee asset management system for HR professionals.**
+# AssetVerse
 
-[![Live Demo](https://img.shields.io/badge/demo-live-success?style=for-the-badge&logo=firebase)](https://assetverse-16573.web.app/)
-[![Server API](https://img.shields.io/badge/API-live-success?style=for-the-badge&logo=vercel)](https://assetverse-three.vercel.app/)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE)
+**Full-stack corporate asset management platform for HR teams and employees.**
 
-[Features](#features) • [Tech Stack](#tech-stack) • [Installation](#installation) • [Deployment](#deployment)
+Track company equipment, process asset requests with approval workflows, enforce team seat limits, and upgrade subscription plans securely with Stripe.
+
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Firebase-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://assetverse-16573.web.app/)
+[![API Status](https://img.shields.io/badge/REST_API-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://assetverse-three.vercel.app/)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
+[![MongoDB](https://img.shields.io/badge/MongoDB-Atlas-47A248?style=for-the-badge&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+
+[Features](#-key-features) • [Architecture](#-architecture) • [Tech Stack](#-tech-stack) • [API Endpoints](#-api-endpoints) • [Local Setup](#-local-setup)
 
 </div>
 
 ---
 
-## 📋 Overview
+## 💡 The Problem It Solves
 
-**AssetVerse** revolutionizes how organizations track assets. Tailored for HR managers, it simplifies the complex process of asset allocation, tracking, and retrieval. With a focus on usability and design, it ensures that managing company resources is effortless and transparent.
+Growing teams often lose track of laptops, accessories, and consumables across spreadsheets and chat messages. **AssetVerse** centralizes the entire lifecycle in one role-based web app:
 
-### 🌟 Key Highlights
-- **Smart HR Dashboard**: Instant insights into asset distribution and pending requests.
-- **Employee Portal**: A dedicated space for employees to request and track assets.
-- **Subscription Models**: Tiered packages for companies of different sizes (5/10/20 employees).
-- **Automated Tracking**: Real-time status updates for every piece of equipment.
+- **HR managers** manage inventory, approve/reject requests against real-time stock and seat limits, and scale team capacity via Stripe Checkout.
+- **Employees** browse available equipment, submit requests with notes, return returnable items, print asset reports, and view their team.
 
 ---
 
-## 🚀 Features
+## ✨ Key Features
 
-### 👔 For HR Managers
-- **Asset Inventory**: Add, update, and categorize company assets.
-- **Team Management**: Onboard employees and manage team limits based on packages.
-- **Request Processing**: One-click approval or rejection of asset requests.
-- **Payment Integration**: Seamless package upgrades via Stripe.
+### 👔 HR Manager Portal
+- **Full Asset CRUD:** Add, edit (with assigned-unit validation), delete (blocked if actively assigned), search, and filter by type or stock availability.
+- **Request Workflow:** Approve or reject employee requests; approval atomically decrements stock, prevents double-processing, and auto-affiliates employees up to the active package limit.
+- **Team Management:** View affiliated employees with both **assigned** and **pending** asset counts; removing an employee automatically returns their approved assets to stock.
+- **Subscription Upgrades:** Tiered plans (**Basic – 5**, **Standard – 10**, **Premium – 20** employees) integrated with Stripe Checkout and idempotent server-side payment verification.
 
-### 💼 For Employees
-- **Catalog Browsing**: View available assets and their details.
-- **One-Click Requests**: Simple procedure to request needed equipment.
-- **My Assets**: Track possession and return dates.
-- **Profile Management**: Update personal details and status.
+### 💼 Employee Portal
+- **Asset Catalog:** Search and browse in-stock assets and submit requests with optional notes (duplicate pending requests prevented server-side).
+- **My Assets:** Search/filter approved assets, return returnable equipment, and export a print-ready asset report via `window.print()`.
+- **My Team:** View affiliated colleagues and upcoming birthdays in the current month.
+
+### 🔐 Security & Engineering Highlights
+- **Dual-Layer Auth:** Firebase ID token verification (via Firebase Admin SDK) on signup/login, issuing role-scoped custom JWTs (`7d`) for protected API calls.
+- **Role-Based Access Control:** Express `requireRole("hr")` middleware and strict ownership checks on asset edits, deletions, request approvals, returns, and payment verification.
+- **Data Integrity:** Atomic MongoDB conditional updates prevent negative stock, double-approvals, and double-returns; `upsert` + `$setOnInsert` keeps Stripe payment verification idempotent.
+- **Serverless-Ready Backend:** Cached MongoDB connection promise with `5s` selection timeout and unified `503`/`500` error handling tailored for Vercel Functions.
+- **Resilient Frontend UX:** Proper Axios interceptor cleanup (no duplicate listeners), guarded registration sync (prevents race conditions), error/retry states on profile sync and package loading.
+
+---
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    U["Browser (React + Vite)"] --> FA["Firebase Auth"]
+    U --> API["Express REST API (Vercel)"]
+    FA -- "ID Token" --> API
+    API -- "Verify Token" --> Admin["Firebase Admin SDK"]
+    API -- "Issue / Verify" --> JWT["Custom JWT"]
+    API --> DB["MongoDB Atlas"]
+    API --> Stripe["Stripe Checkout"]
+    Stripe -- "session_id" --> U
+    U -- "POST /api/payments/verify" --> API
+```
 
 ---
 
 ## 🛠️ Tech Stack
 
-### Frontend (Client)
-- **Framework**: React.js 18
-- **Build Tool**: Vite 5
-- **Styling**: Tailwind CSS 3, DaisyUI
-- **Animations**: Framer Motion
-- **State Management**: TanStack Query
-- **Authentication**: Firebase Auth
-
-### Backend (Server)
-- **Runtime**: Node.js
-- **Framework**: Express.js
-- **Database**: MongoDB (Native Node.js Driver)
-- **Authentication**: JWT & Firebase Admin SDK
-- **Payments**: Stripe API
-- **Reporting**: Printable Asset Reports (`window.print()`)
+| Layer | Technologies |
+|---|---|
+| **Frontend** | React 18, Vite 5, React Router 6, TanStack Query 5, Axios, React Hook Form, Tailwind CSS 3, DaisyUI 4, Framer Motion, React Hot Toast |
+| **Backend** | Node.js, Express 4, MongoDB 6 (Native Node.js Driver), JSON Web Token (`jsonwebtoken`), Firebase Admin SDK, Stripe SDK, CORS, dotenv |
+| **Auth & Payments** | Firebase Authentication, Stripe Checkout (server-side session + verification) |
+| **Deployment** | Firebase Hosting (client), Vercel Serverless Functions (API), MongoDB Atlas |
 
 ---
 
-## 📦 Installation
+## 🔌 API Endpoints
 
-Follow these steps to run the project locally.
+| Method | Endpoint | Access | Purpose |
+|---|---|---|---|
+| `GET` | `/` | Public | Health check (`status`, `firebaseAdmin`) |
+| `GET` | `/api/packages` | Public | List subscription packages |
+| `POST` | `/jwt` | Firebase Token | Exchange Firebase ID token for session JWT |
+| `POST` | `/users` | Firebase Token | Create/return authenticated user profile |
+| `GET` | `/api/users/profile` | JWT | Fetch logged-in user's profile |
+| `GET` | `/api/assets` | JWT | List assets (supports `search`, `available=true`, `hrEmail`) |
+| `POST` | `/api/assets` | HR | Add a new asset |
+| `PATCH` | `/api/assets/:id` | HR (Owner) | Edit asset details & safely recalculate available quantity |
+| `DELETE` | `/api/assets/:id` | HR (Owner) | Delete unassigned asset |
+| `POST` | `/api/requests` | JWT | Request an in-stock asset (blocks duplicate pending) |
+| `GET` | `/api/my-assets` | JWT | Employee's approved assets (`search`, `type`) |
+| `GET` | `/api/requests` | HR | Incoming requests for HR's assets |
+| `PATCH` | `/api/requests/:id` | HR (Owner) | Approve/reject request with seat-limit & atomic stock check |
+| `PATCH` | `/api/return-asset/:id` | Owner / HR | Return a returnable asset and restore stock |
+| `GET` | `/api/my-team` | JWT | Affiliated teammates and birthdates |
+| `GET` | `/api/hr/employees` | HR | Employees list with assigned & pending asset counts |
+| `DELETE` | `/api/hr/employees/:id` | HR | Remove employee and auto-return their assets |
+| `POST` | `/create-checkout-session` | HR | Create Stripe Checkout session for a package |
+| `POST` | `/api/payments/verify` | HR | Verify paid Stripe session (idempotent) & upgrade limit |
+
+---
+
+## 📁 Project Structure
+
+```text
+Asset-Verse/
+├── backend/
+│   └── server/
+│       ├── index.js          # Express API, auth middleware, MongoDB & Stripe logic
+│       ├── package.json
+│       └── vercel.json       # Vercel serverless routing config
+└── client/
+    └── AssetVerse/
+        ├── public/logo.png   # Brand icon & logo
+        ├── src/
+        │   ├── components/   # Navbar, Footer
+        │   ├── contexts/     # AuthProvider (Firebase + JWT + DB profile sync)
+        │   ├── firebase/     # Firebase client initialization
+        │   ├── hooks/        # useAxiosPublic, useAxiosSecure
+        │   ├── layouts/      # MainLayout
+        │   ├── pages/        # Home, Login, JoinHR, JoinEmployee, Profile
+        │   │   ├── employee/ # MyAssets, RequestAsset, MyTeam
+        │   │   └── hr/       # AddAsset, AssetList, AllRequests, MyEmployeeList, UpgradePackage
+        │   └── routes/       # router, PrivateRoute, HRRoute
+        ├── firebase.json     # Firebase Hosting SPA config
+        └── package.json
+```
+
+---
+
+## 🚀 Local Setup
 
 ### Prerequisites
-- Node.js (v18+)
-- MongoDB Atlas URI
-- Firebase Project
-- Stripe Account
+- Node.js **v18+**
+- MongoDB Atlas cluster (or local MongoDB)
+- Firebase project with **Email/Password** Auth enabled & a Service Account key
+- Stripe account (Test mode secret key)
 
-### 1. Clone the Repository
+### 1. Clone the repository
 ```bash
 git clone https://github.com/jahan-d/Asset-Verse.git
 cd Asset-Verse
 ```
 
-### 2. Server Setup
-Navigate to the server directory:
+### 2. Run the backend
 ```bash
 cd backend/server
 npm install
 ```
-
-Create a `.env` file in `backend/server`:
+Create `backend/server/.env`:
 ```env
 PORT=5000
-MONGO_URI=<YOUR_MONGODB_URI>
-JWT_SECRET=<YOUR_JWT_SECRET>
-STRIPE_SECRET_KEY=<YOUR_STRIPE_SECRET_KEY>
-FIREBASE_SERVICE_ACCOUNT=<YOUR_SERVICE_ACCOUNT_JSON>
+MONGO_URI=<your-mongodb-connection-uri>
+JWT_SECRET=<strong-random-secret>
+STRIPE_SECRET_KEY=sk_test_<your-stripe-secret-key>
+FIREBASE_SERVICE_ACCOUNT=<single-line-service-account-json>
+CLIENT_URL=http://localhost:5173
 ```
-
-Start the server:
+*(Alternatively, place `serviceAccountKey.json` in `backend/server/` for local dev — it is gitignored.)*
 ```bash
 npm run dev
 ```
 
-### 3. Client Setup
-Navigate to the client directory:
+### 3. Run the frontend
 ```bash
 cd client/AssetVerse
 npm install
 ```
-
-Create a `.env` file in `client/AssetVerse` using your Firebase credentials:
+Create `client/AssetVerse/.env`:
 ```env
 VITE_API_URL=http://localhost:5000
-VITE_FIREBASE_API_KEY=<YOUR_FIREBASE_API_KEY>
-VITE_FIREBASE_AUTH_DOMAIN=assetverse-16573.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=assetverse-16573
-VITE_FIREBASE_STORAGE_BUCKET=assetverse-16573.appspot.com
-VITE_FIREBASE_MESSAGING_SENDER_ID=<YOUR_SENDER_ID>
-VITE_FIREBASE_APP_ID=<YOUR_APP_ID>
-VITE_STRIPE_PK=<YOUR_STRIPE_PUBLISHABLE_KEY>
+VITE_FIREBASE_API_KEY=<your-api-key>
+VITE_FIREBASE_AUTH_DOMAIN=<your-auth-domain>
+VITE_FIREBASE_PROJECT_ID=<your-project-id>
+VITE_FIREBASE_STORAGE_BUCKET=<your-storage-bucket>
+VITE_FIREBASE_MESSAGING_SENDER_ID=<your-sender-id>
+VITE_FIREBASE_APP_ID=<your-app-id>
 ```
-
-Start the client:
 ```bash
 npm run dev
 ```
 
 ---
 
-## ☁️ Deployment
+## 🧠 What I Learned & Planned Improvements
 
-### Server (Vercel)
-1. Initialize in `backend/server`: `vercel`
-2. Set environment variables in Vercel.
-3. Deploy: `vercel --prod`
+**Key takeaways from building & maintaining this project:**
+- Handling serverless cold starts and DB connection reuse on Vercel (plus diagnosing Atlas M0 auto-pause).
+- Eliminating subtle full-stack bugs: React StrictMode duplicate Axios interceptors, auth-observer signup race conditions, and non-idempotent payment callbacks.
+- Writing atomic MongoDB updates so concurrent requests can't corrupt stock counts.
 
-### Client (Firebase)
-1. Initialize in `client/AssetVerse`: `firebase init hosting`
-2. Build: `npm run build`
-3. Deploy: `firebase deploy`
+**Next on the roadmap:**
+- Editable user profile page (`PATCH /api/users/profile`)
+- Server-side pagination for large asset/request tables
+- Automated API integration tests and CI build checks
 
 ---
 
 ## 👨‍💻 Author
 
-**Jahan**
+**Jahan** — Full-Stack Developer (MERN)
 - Portfolio: [jahan-d.web.app](https://jahan-d.web.app)
 - GitHub: [@jahan-d](https://github.com/jahan-d)
-
----
-
-## 📄 License
-This project is licensed under the MIT License.
